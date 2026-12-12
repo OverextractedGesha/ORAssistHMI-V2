@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 )
 
 from audio_utils import ALARMS, EARCONS, SAMPLE_RATE, pulse_ox_tone, sequence
+from esp_sensor import ESPGestureBridge
 from ct_phantom import (
     N_SLICES,
     SIZE as CT_SIZE,
@@ -174,6 +175,8 @@ class ORSterileAssistV2Window(QMainWindow):
 
         # Initialize Subsystems
         self.speech = SpeechEngine()
+        self.esp_bridge = ESPGestureBridge(enabled=not self.headless)
+        self._esp_status_until: float = 0.0
         self.hand_tracker: HandTracker | None = None
         self.face_tracker: FaceTracker | None = None
         self._init_trackers()
@@ -219,6 +222,10 @@ class ORSterileAssistV2Window(QMainWindow):
         self.pulse_ox_timer = QTimer(self)
         self.pulse_ox_timer.setSingleShot(True)
         self.pulse_ox_timer.timeout.connect(self._on_pulse_ox_tick)
+
+        self.esp_timer = QTimer(self)
+        self.esp_timer.timeout.connect(self._esp_poll_loop)
+        self.esp_timer.start(25)
 
         if not self.headless:
             self._play_sound(sequence(EARCONS["berhasil"]))
@@ -672,6 +679,61 @@ class ORSterileAssistV2Window(QMainWindow):
         self.face_autolock_enabled = bool(enabled)
         self.log_message(f"Face Auto-Lock: {'ENABLED' if self.face_autolock_enabled else 'DISABLED'}")
 
+    # -------------------------------------------------------------------------
+    # ESP32-C3 + GY-9960 Hardware Gesture Bridge (25ms Poll)
+    # -------------------------------------------------------------------------
+    def _set_esp_hud(self, text: str, color: str, dwell: float) -> None:
+        """Update VisionHudPanel telemetry and hold it against camera-idle overwrite."""
+        self._esp_status_until = time.monotonic() + 1.5
+        self.vision_panel.set_gesture_status(text, color, dwell)
+
+    def _esp_poll_loop(self) -> None:
+        """Poll queued ESP32-C3 serial events and update connection badge."""
+        if not self.is_running or self.esp_bridge is None:
+            return
+        self.vision_panel.set_esp_status(self.esp_bridge.connected_port)
+        for kind, value in self.esp_bridge.poll_events():
+            if kind == "EVT":
+                self._handle_esp_gesture(value)
+
+    def _handle_esp_gesture(self, event: str) -> None:
+        """Dispatch an ESP32-C3 gesture event respecting sterile/face locks and alarm precedence."""
+        is_locked = self.gesture_locked or self._last_face_locked
+
+        if event == "WAVE":
+            if self.vitals["alarm_severity"] != "none" and time.monotonic() >= self.alarm_silenced_until:
+                self.silence_alarm()
+                self._set_esp_hud("[ESP32] WAVE -> SILENCE ALARM", COLOR_NOMINAL, 100.0)
+            elif self._last_face_locked:
+                self._set_esp_hud("[ESP32] FACE-LOCKED", COLOR_DANGER, 0.0)
+            else:
+                self.toggle_gesture_lock()
+            return
+
+        if is_locked:
+            if event.startswith("SWIPE_"):
+                self._set_esp_hud("[ESP32] LOCKED", COLOR_AMBER, 0.0)
+            return
+
+        click_earcon = EARCONS.get("click", [(880, 0.025)])
+        if event == "SWIPE_RIGHT":
+            self.next_slice()
+            self._play_sound(sequence(click_earcon))
+            self._set_esp_hud("[ESP32] SWIPE RIGHT (+1)", COLOR_NOMINAL, 100.0)
+            self.log_message(f"ESP32 Gesture: SWIPE_RIGHT -> Slice {self.current_slice}")
+        elif event == "SWIPE_LEFT":
+            self.prev_slice()
+            self._play_sound(sequence(click_earcon))
+            self._set_esp_hud("[ESP32] SWIPE LEFT (-1)", COLOR_NOMINAL, 100.0)
+            self.log_message(f"ESP32 Gesture: SWIPE_LEFT -> Slice {self.current_slice}")
+        elif event == "SWIPE_UP":
+            self.cycle_window()
+            self._set_esp_hud(f"[ESP32] WINDOW: {self.current_window.upper()}", COLOR_NOMINAL, 100.0)
+        elif event == "SWIPE_DOWN":
+            self.bookmark_current_slice()
+            action = "BOOKMARKED" if self.current_slice in self.bookmarks else "UNBOOKMARKED"
+            self._set_esp_hud(f"[ESP32] {action} SLICE {self.current_slice}", COLOR_NOMINAL, 100.0)
+
     def _generate_simulated_frame(self) -> np.ndarray:
         img = np.zeros((480, 640, 3), dtype=np.uint8)
         img[:] = (16, 22, 30)
@@ -863,7 +925,8 @@ class ORSterileAssistV2Window(QMainWindow):
             elif triggered == 5:
                 self.toggle_gesture_lock()
 
-            self.vision_panel.set_gesture_status(gesture_text, gesture_color, dwell_norm * 100.0)
+            if hand_pts is not None or time.monotonic() >= self._esp_status_until:
+                self.vision_panel.set_gesture_status(gesture_text, gesture_color, dwell_norm * 100.0)
 
             rgb_cam = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             self.vision_panel.set_camera_frame(rgb_cam)
@@ -1277,13 +1340,19 @@ class ORSterileAssistV2Window(QMainWindow):
         self.is_running = False
         self.pulse_ox_active = False
 
-        for timer_name in ("cam_timer", "wave_timer", "speech_timer", "vitals_timer", "pulse_ox_timer"):
+        for timer_name in ("cam_timer", "wave_timer", "speech_timer", "vitals_timer", "pulse_ox_timer", "esp_timer"):
             timer = getattr(self, timer_name, None)
             if timer is not None:
                 try:
                     timer.stop()
                 except Exception:
                     pass
+
+        if hasattr(self, "esp_bridge") and self.esp_bridge is not None:
+            try:
+                self.esp_bridge.stop()
+            except Exception:
+                pass
 
         if getattr(self, "_key_filter_installed", False):
             qapp = QApplication.instance()

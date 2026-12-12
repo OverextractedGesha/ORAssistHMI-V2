@@ -21,6 +21,9 @@ mediapipe==1.0.1
 pillow==12.3.0
 
 # GUI & Medical Imaging (v2 Architecture)
-PySide6>=6.8.0
+PySide6-Essentials>=6.8.0
 nibabel>=5.0.0
+
+# Hardware Sensor Bridge (ESP32-C3 + GY-9960)
+pyserial>=3.5
 

@@ -10,6 +10,10 @@ import sys
 import time
 import urllib.request
 import cv2
+
+# Avoid Linux SIGKILL (137) from MediaPipe profiler under RLIMIT_RTTIME=0 (issue #6375)
+os.environ.setdefault("CPUPROFILE_FREQUENCY", "0")
+
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision

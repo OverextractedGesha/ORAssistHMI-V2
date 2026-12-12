@@ -6,6 +6,8 @@ and sterile lock / face auto-lock controls.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
@@ -158,6 +160,7 @@ class VisionHudPanel(QFrame):
         self._last_face_state: tuple[str, bool] | None = None
         self._last_gesture_state: tuple[str, str, int] | None = None
         self._last_lock_state: tuple[bool, str] | None = None
+        self._last_esp_state: tuple[bool, str] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -171,6 +174,10 @@ class VisionHudPanel(QFrame):
         title.setStyleSheet(f"color: {TEXT_PRIMARY}; letter-spacing: 0.6px;")
         hdr.addWidget(title)
         hdr.addStretch(1)
+
+        self.esp_pill = QLabel("[ESP: OFF]")
+        self.esp_pill.setFont(tabular_font(8, bold=True))
+        hdr.addWidget(self.esp_pill)
 
         self.status_pill = QLabel("[ACTIVE]")
         self.status_pill.setFont(tabular_font(8, bold=True))
@@ -276,6 +283,7 @@ class VisionHudPanel(QFrame):
         ctrl_row.addWidget(self.face_autolock_chk)
         root.addLayout(ctrl_row)
 
+        self.set_esp_status(None)
         self.set_lock_state(False, "")
         self.set_face_status("[PRESENT] Sterile Operator Verified", False)
         self.set_gesture_status("[IDLE] GESTURES ACTIVE", COLOR_CYAN, 0.0)
@@ -342,6 +350,31 @@ class VisionHudPanel(QFrame):
         repolish(self.lock_btn)
         self.status_pill.setText(pill_txt)
         self.status_pill.setStyleSheet(
+            f"color: {color}; background-color: {bg}; "
+            f"border: 1px solid {color}; border-radius: 3px; padding: 2px 7px;"
+        )
+
+    def set_esp_status(self, port: str | None) -> None:
+        """Updates ESP32-C3 hardware bridge status pill ([ESP: <dev>] / [ESP: OFF])."""
+        port_str = str(port or "").strip()
+        state = (bool(port_str), port_str)
+        if state == self._last_esp_state:
+            return
+        self._last_esp_state = state
+
+        if port_str:
+            short_name = os.path.basename(port_str) or port_str
+            pill_txt = f"[ESP: {short_name}]"
+            color = COLOR_CYAN
+            bg = "rgba(0, 229, 255, 0.12)"
+        else:
+            pill_txt = "[ESP: OFF]"
+            color = TEXT_MUTED
+            bg = "rgba(128, 138, 154, 0.10)"
+
+        self.esp_pill.setText(pill_txt)
+        self.esp_pill.setToolTip(port_str or "No ESP32-C3 serial device detected")
+        self.esp_pill.setStyleSheet(
             f"color: {color}; background-color: {bg}; "
             f"border: 1px solid {color}; border-radius: 3px; padding: 2px 7px;"
         )
